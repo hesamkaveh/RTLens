@@ -55,8 +55,8 @@
         <p class="note" id="antigravity-status" hidden></p>
         <div id="antigravity-typography" class="sub-rows" hidden>
           <div class="row">
-            <label for="antigravityFontSize">Antigravity font size (px, 0 = default)</label>
-            <input type="number" id="antigravityFontSize" min="0" max="28" step="1" />
+            <label for="antigravityFontScale">Antigravity font scale (%)</label>
+            <input type="number" id="antigravityFontScale" min="70" max="180" step="5" />
           </div>
           <div class="row">
             <label for="antigravityLineHeight">Antigravity line height</label>
@@ -69,7 +69,7 @@
         </div>
         <p class="note">
           Needs Antigravity running with remote debugging enabled. While that port is open,
-          any app on this Mac can control Antigravity.
+          any app on this computer can control Antigravity.
         </p>
       </section>
 
@@ -85,7 +85,7 @@
         </p>
       </section>
 
-      <section>
+      <section id="permissions-section">
         <h2>Permissions</h2>
         <div class="row">
           <span id="ax-status">Checking…</span>

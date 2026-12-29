@@ -176,7 +176,7 @@ fn save_settings<R: Runtime>(app: AppHandle<R>, settings: Settings) -> Result<Se
     let ag = app.state::<antigravity::Antigravity>();
     ag.set_enabled(settings.antigravity_rtl);
     ag.set_typography(antigravity::Typography {
-        font_size: settings.antigravity_font_size,
+        font_scale: settings.antigravity_font_scale,
         line_height: settings.antigravity_line_height,
     });
     *app.state::<RtState>().settings.lock().expect("settings lock") = settings.clone();
@@ -221,6 +221,18 @@ fn set_dismiss_on_blur<R: Runtime>(app: AppHandle<R>, dismiss_on_blur: bool) -> 
     config::save(&app, &snapshot)?;
     broadcast_settings(&app, &snapshot);
     Ok(snapshot.dismiss_on_blur)
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlatformInfo {
+    os: &'static str,
+    antigravity_launch_cmd: String,
+}
+
+#[tauri::command]
+fn platform_info() -> PlatformInfo {
+    PlatformInfo { os: std::env::consts::OS, antigravity_launch_cmd: antigravity::launch_command() }
 }
 
 #[tauri::command]
@@ -290,6 +302,13 @@ pub fn run() {
         .init();
 
     tauri::Builder::default()
+        // Must be registered first so a second launch exits before touching hotkeys or tray.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tracing::info!("second instance detected; focusing existing settings window");
+            if let Err(error) = window::open_settings(app) {
+                tracing::error!("failed to open settings on second instance launch: {error}");
+            }
+        }))
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
@@ -312,6 +331,7 @@ pub fn run() {
             save_settings,
             set_engine,
             set_dismiss_on_blur,
+            platform_info,
             antigravity_status,
             launch_antigravity,
             accessibility_status,
@@ -330,7 +350,7 @@ pub fn run() {
             app.manage(antigravity::Antigravity::start(
                 settings.antigravity_rtl,
                 antigravity::Typography {
-                    font_size: settings.antigravity_font_size,
+                    font_scale: settings.antigravity_font_scale,
                     line_height: settings.antigravity_line_height,
                 },
             ));
@@ -400,16 +420,20 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("error while building RTLens")
-        .run(|app, event| match event {
-            #[cfg(target_os = "macos")]
-            tauri::RunEvent::Reopen { has_visible_windows, .. }
-                if should_open_settings_on_reopen(has_visible_windows) =>
-            {
-                if let Err(error) = window::open_settings(app) {
-                    tracing::error!("failed to open settings after Dock activation: {error}");
+        .run(|app, event| {
+            #[cfg(not(target_os = "macos"))]
+            let _ = app;
+            match event {
+                #[cfg(target_os = "macos")]
+                tauri::RunEvent::Reopen { has_visible_windows, .. }
+                    if should_open_settings_on_reopen(has_visible_windows) =>
+                {
+                    if let Err(error) = window::open_settings(app) {
+                        tracing::error!("failed to open settings after Dock activation: {error}");
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         });
 }
 

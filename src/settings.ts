@@ -18,7 +18,7 @@ type Settings = {
   clipboardFallback: boolean;
   fontSize: number;
   antigravityRtl: boolean;
-  antigravityFontSize: number;
+  antigravityFontScale: number;
   antigravityLineHeight: number;
 };
 
@@ -28,10 +28,16 @@ type AntigravityStatus = {
   error: string | null;
 };
 
+type PlatformInfo = {
+  os: string;
+  antigravityLaunchCmd: string;
+};
+
 const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 const shortcutButton = el<HTMLButtonElement>("shortcut");
 const status = el("status");
+const permissionsSection = el("permissions-section");
 const axStatus = el("ax-status");
 const antigravityStatus = el("antigravity-status");
 const antigravityTypography = el("antigravity-typography");
@@ -39,7 +45,8 @@ const antigravityActions = el("antigravity-actions");
 const antigravityLaunchBtn = el<HTMLButtonElement>("antigravity-launch");
 const antigravityCopyCmdBtn = el<HTMLButtonElement>("antigravity-copy-cmd");
 
-const ANTIGRAVITY_LAUNCH_CMD = "open -a Antigravity --args --remote-debugging-port=9222";
+let platformOs = "macos";
+let antigravityLaunchCmd = "open -a Antigravity --args --remote-debugging-port=9222";
 
 let settings: Settings;
 let recording = false;
@@ -68,7 +75,7 @@ function toShortcut(event: KeyboardEvent): string | null {
   if (event.ctrlKey) parts.push("Control");
   if (event.altKey) parts.push("Alt");
   if (event.shiftKey) parts.push("Shift");
-  if (event.metaKey) parts.push("Command");
+  if (event.metaKey) parts.push(platformOs === "macos" ? "Command" : "Super");
 
   const code = event.code;
   let key: string | null = null;
@@ -127,9 +134,9 @@ el<HTMLInputElement>("fontSize").addEventListener("change", (event) => {
   if (Number.isFinite(value)) void persist({ ...settings, fontSize: value });
 });
 
-el<HTMLInputElement>("antigravityFontSize").addEventListener("change", (event) => {
-  const value = Math.max(0, Math.min(28, Math.round(Number((event.target as HTMLInputElement).value))));
-  if (Number.isFinite(value)) void persist({ ...settings, antigravityFontSize: value });
+el<HTMLInputElement>("antigravityFontScale").addEventListener("change", (event) => {
+  const value = Math.max(70, Math.min(180, Math.round(Number((event.target as HTMLInputElement).value))));
+  if (Number.isFinite(value)) void persist({ ...settings, antigravityFontScale: value });
 });
 
 el<HTMLInputElement>("antigravityLineHeight").addEventListener("change", (event) => {
@@ -157,7 +164,7 @@ antigravityLaunchBtn.addEventListener("click", async () => {
 
 antigravityCopyCmdBtn.addEventListener("click", async () => {
   try {
-    await navigator.clipboard.writeText(ANTIGRAVITY_LAUNCH_CMD);
+    await navigator.clipboard.writeText(antigravityLaunchCmd);
     say("Launch command copied");
   } catch (error) {
     say(String(error), true);
@@ -173,7 +180,7 @@ function render(): void {
   el<HTMLInputElement>("clipboardFallback").checked = settings.clipboardFallback;
   el<HTMLInputElement>("fontSize").value = String(settings.fontSize);
   el<HTMLInputElement>("antigravityRtl").checked = settings.antigravityRtl;
-  el<HTMLInputElement>("antigravityFontSize").value = String(settings.antigravityFontSize ?? 0);
+  el<HTMLInputElement>("antigravityFontScale").value = String(settings.antigravityFontScale ?? 100);
   el<HTMLInputElement>("antigravityLineHeight").value = String(settings.antigravityLineHeight ?? 1.75);
   antigravityTypography.hidden = !settings.antigravityRtl;
   void refreshAntigravity();
@@ -208,16 +215,29 @@ async function refreshAntigravity(): Promise<void> {
 }
 
 async function init(): Promise<void> {
+  try {
+    const info = await invoke<PlatformInfo>("platform_info");
+    platformOs = info.os;
+    antigravityLaunchCmd = info.antigravityLaunchCmd;
+  } catch {
+    // Keep defaults if unavailable.
+  }
+  permissionsSection.hidden = platformOs !== "macos";
+
   settings = await invoke<Settings>("get_settings");
   render();
-  await refreshAccessibility();
+  if (platformOs === "macos") {
+    await refreshAccessibility();
+  }
 
   // Reflect changes made by another settings window immediately.
   void listen<Settings>("rtlens://settings", (event) => {
     settings = event.payload;
     if (!recording) render();
   });
-  window.addEventListener("focus", () => void refreshAccessibility());
+  if (platformOs === "macos") {
+    window.addEventListener("focus", () => void refreshAccessibility());
+  }
   setInterval(() => {
     if (document.visibilityState === "visible") void refreshAntigravity();
   }, 2000);

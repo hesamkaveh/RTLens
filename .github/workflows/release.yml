@@ -144,60 +144,14 @@ jobs:
           test -s "$bundle_dir/macos/RTLens.app.tar.gz.sig"
           compgen -G "$bundle_dir/dmg/*.dmg" > /dev/null
 
-      - name: Generate updater.json
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
-        run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          
-          URL="https://github.com/hesamkaveh/RTLens/releases/download/${GITHUB_REF_NAME}/RTLens.app.tar.gz"
-          SIG=$(cat target/universal-apple-darwin/release/bundle/macos/RTLens.app.tar.gz.sig)
-
-          cat > updater.json <<EOF
-          {
-            "version": "$VERSION",
-            "notes": "Update to RTLens $GITHUB_REF_NAME",
-            "pub_date": "$PUB_DATE",
-            "platforms": {
-              "darwin-aarch64": {
-                "signature": "$SIG",
-                "url": "$URL"
-              },
-              "darwin-x86_64": {
-                "signature": "$SIG",
-                "url": "$URL"
-              }
-            }
-          }
-          EOF
-          python3 -m json.tool updater.json > /dev/null
-
-      - name: Attach the DMG and updater to the release
-        if: startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "${GITHUB_REF_NAME}" \
-            --title "RTLens ${GITHUB_REF_NAME}" \
-            --generate-notes \
-            --verify-tag \
-            target/universal-apple-darwin/release/bundle/dmg/*.dmg \
-            target/universal-apple-darwin/release/bundle/macos/RTLens.app.tar.gz \
-            target/universal-apple-darwin/release/bundle/macos/RTLens.app.tar.gz.sig \
-            updater.json || \
-          gh release upload "${GITHUB_REF_NAME}" --clobber \
-            target/universal-apple-darwin/release/bundle/dmg/*.dmg \
-            target/universal-apple-darwin/release/bundle/macos/RTLens.app.tar.gz \
-            target/universal-apple-darwin/release/bundle/macos/RTLens.app.tar.gz.sig \
-            updater.json
-
-      - name: Keep the bundle when there is no tag to release to
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+      - name: Upload macOS artifacts
         uses: actions/upload-artifact@v7
         with:
           name: rtlens-macos-universal
-          path: target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          path: |
+            target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            target/universal-apple-darwin/release/bundle/macos/RTLens.app.tar.gz
+            target/universal-apple-darwin/release/bundle/macos/RTLens.app.tar.gz.sig
 
       - name: Remove temporary signing keychain
         if: always()
@@ -208,3 +162,116 @@ jobs:
             security delete-keychain "$keychain_path"
           fi
           rm -f "$RUNNER_TEMP/rtlens-signing.p12" "$RUNNER_TEMP/rtlens-signing.pem"
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            platform: windows-x86_64
+          - runner: windows-11-arm
+            platform: windows-aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build Windows NSIS installer and updater bundle
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: pnpm tauri build
+
+      - name: Verify Windows release artifacts
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $nsis = Get-ChildItem -Path target/release/bundle/nsis -Filter "*-setup.exe"
+          $sig  = Get-ChildItem -Path target/release/bundle/nsis -Filter "*-setup.exe.sig"
+          if (-not $nsis -or -not $sig) {
+            throw "Missing NSIS installer or updater signature"
+          }
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: rtlens-${{ matrix.platform }}
+          path: |
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/nsis/*-setup.exe.sig
+
+  publish:
+    needs: [macos, windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: release-artifacts
+
+      - name: Generate updater.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          PUB_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          MAC_SIG_FILE=$(find release-artifacts/rtlens-macos-universal -name 'RTLens.app.tar.gz.sig' | head -n 1)
+          WIN_X64_EXE=$(find release-artifacts/rtlens-windows-x86_64 -name '*-setup.exe' | head -n 1)
+          WIN_X64_SIG_FILE=$(find release-artifacts/rtlens-windows-x86_64 -name '*-setup.exe.sig' | head -n 1)
+          WIN_ARM64_EXE=$(find release-artifacts/rtlens-windows-aarch64 -name '*-setup.exe' | head -n 1)
+          WIN_ARM64_SIG_FILE=$(find release-artifacts/rtlens-windows-aarch64 -name '*-setup.exe.sig' | head -n 1)
+
+          MAC_URL="https://github.com/hesamkaveh/RTLens/releases/download/${GITHUB_REF_NAME}/RTLens.app.tar.gz"
+          MAC_SIG=$(cat "$MAC_SIG_FILE")
+          WIN_X64_URL="https://github.com/hesamkaveh/RTLens/releases/download/${GITHUB_REF_NAME}/$(basename "$WIN_X64_EXE")"
+          WIN_X64_SIG=$(cat "$WIN_X64_SIG_FILE")
+          WIN_ARM64_URL="https://github.com/hesamkaveh/RTLens/releases/download/${GITHUB_REF_NAME}/$(basename "$WIN_ARM64_EXE")"
+          WIN_ARM64_SIG=$(cat "$WIN_ARM64_SIG_FILE")
+
+          python3 - <<PY > updater.json
+          import json
+          data = {
+              "version": "${VERSION}",
+              "notes": "Update to RTLens ${GITHUB_REF_NAME}",
+              "pub_date": "${PUB_DATE}",
+              "platforms": {
+                  "darwin-aarch64": {"signature": """${MAC_SIG}""", "url": "${MAC_URL}"},
+                  "darwin-x86_64": {"signature": """${MAC_SIG}""", "url": "${MAC_URL}"},
+                  "windows-x86_64": {"signature": """${WIN_X64_SIG}""", "url": "${WIN_X64_URL}"},
+                  "windows-aarch64": {"signature": """${WIN_ARM64_SIG}""", "url": "${WIN_ARM64_URL}"},
+              },
+          }
+          print(json.dumps(data, indent=2))
+          PY
+          python3 -m json.tool updater.json > /dev/null
+
+      - name: Attach release bundles and updater.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILES=()
+          while IFS= read -r f; do FILES+=("$f"); done < <(find release-artifacts -type f)
+          FILES+=("updater.json")
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "RTLens ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            --verify-tag \
+            "${FILES[@]}" || \
+          gh release upload "${GITHUB_REF_NAME}" --clobber "${FILES[@]}"

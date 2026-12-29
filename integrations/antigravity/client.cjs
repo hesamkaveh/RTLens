@@ -84,9 +84,8 @@
         line-height: var(--rtlens-ag-line-height, 1.75) !important;
     }
 
-    :root[data-rtlens-font-size="custom"] :is(p, li, blockquote, td, th, [data-quotable="true"])[data-rtlens-dir="rtl"],
-    :root[data-rtlens-font-size="custom"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="password"]), textarea, [contenteditable="true"], [data-lexical-editor], [data-lexical-editor] *):not(.monaco-editor *) {
-        font-size: var(--rtlens-ag-font-size) !important;
+    :root[data-rtlens-font-scale="custom"] [data-rtlens-base-fs] {
+        font-size: calc(var(--rtlens-base-fs) * var(--rtlens-ag-font-scale, 1)) !important;
     }
 
     table[data-rtlens-dir="rtl"] {
@@ -176,11 +175,33 @@
         setDir(table, cells.length > 0 && rtl * 2 >= cells.length ? 'rtl' : null);
     }
 
+    function captureBaseFontSize(el) {
+        if (el.hasAttribute('data-rtlens-base-fs')) return;
+        if (el.parentElement && el.parentElement.closest('[data-rtlens-base-fs]')) return;
+        const fs = getComputedStyle(el).fontSize;
+        if (fs) {
+            el.style.setProperty('--rtlens-base-fs', fs);
+            el.setAttribute('data-rtlens-base-fs', '');
+        }
+    }
+
+    function clearBaseFontSize(el) {
+        if (!el.hasAttribute('data-rtlens-base-fs')) return;
+        el.style.removeProperty('--rtlens-base-fs');
+        el.removeAttribute('data-rtlens-base-fs');
+    }
+
     function processBlock(el) {
         if (!el.isConnected || el.closest(SKIP)) return;
         if (el.closest('button, [role="button"]') && !el.closest(SIDEBAR)) return;
 
-        setDir(el, classifyText(proseText(el), RTL_RATIO));
+        const dir = classifyText(proseText(el), RTL_RATIO);
+        setDir(el, dir);
+        if (dir === 'rtl' && !/^(UL|OL|TABLE)$/.test(el.tagName) && !el.closest(SIDEBAR)) {
+            captureBaseFontSize(el);
+        } else {
+            clearBaseFontSize(el);
+        }
 
         if (el.tagName === 'LI' && el.parentElement && /^(UL|OL)$/.test(el.parentElement.tagName)) {
             processList(el.parentElement);
@@ -253,12 +274,13 @@
     function configure(opts) {
         if (!opts || typeof opts !== 'object') return;
         const root = document.documentElement;
-        if (typeof opts.fontSize === 'number' && opts.fontSize > 0) {
-            root.style.setProperty('--rtlens-ag-font-size', `${opts.fontSize}px`);
-            root.setAttribute('data-rtlens-font-size', 'custom');
+        if (typeof opts.fontScale === 'number' && opts.fontScale > 0 && opts.fontScale !== 100) {
+            root.style.setProperty('--rtlens-ag-font-scale', String(opts.fontScale / 100));
+            root.setAttribute('data-rtlens-font-scale', 'custom');
+            document.querySelectorAll('[data-lexical-editor]').forEach(captureBaseFontSize);
         } else {
-            root.style.removeProperty('--rtlens-ag-font-size');
-            root.removeAttribute('data-rtlens-font-size');
+            root.style.removeProperty('--rtlens-ag-font-scale');
+            root.removeAttribute('data-rtlens-font-scale');
         }
         if (typeof opts.lineHeight === 'number' && opts.lineHeight > 0) {
             root.style.setProperty('--rtlens-ag-line-height', String(opts.lineHeight));
@@ -275,9 +297,10 @@
             if (flushTimer) clearTimeout(flushTimer);
             if (style) style.remove();
             const root = document.documentElement;
-            root.style.removeProperty('--rtlens-ag-font-size');
+            root.style.removeProperty('--rtlens-ag-font-scale');
             root.style.removeProperty('--rtlens-ag-line-height');
-            root.removeAttribute('data-rtlens-font-size');
+            root.removeAttribute('data-rtlens-font-scale');
+            document.querySelectorAll('[data-rtlens-base-fs]').forEach(clearBaseFontSize);
             document.querySelectorAll('[data-rtlens-dir], [data-rtlens-card]').forEach((el) => {
                 el.removeAttribute('data-rtlens-dir');
                 el.removeAttribute('data-rtlens-card');

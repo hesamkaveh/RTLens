@@ -96,10 +96,7 @@ fn acceptable(token: &str) -> bool {
     }
     // A run of 7-40 hex letters with no digit is a word like "defaced", not a commit hash.
     let all_hex = token.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase());
-    if all_hex && !token.chars().any(|c| c.is_ascii_digit()) {
-        return false;
-    }
-    true
+    !all_hex || token.chars().any(|c| c.is_ascii_digit())
 }
 
 fn push_text(segs: &mut Vec<Segment>, text: &str) {

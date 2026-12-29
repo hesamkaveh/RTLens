@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { classifyText, RTL_CSS, RTL_RATIO } = require('../integrations/antigravity/client.cjs');
-const { getClientScript } = require('../scripts/inject-antigravity.cjs');
+const { getClientScript, defaultPortFile } = require('../scripts/inject-antigravity.cjs');
 
 test('text without RTL letters is left to the browser', () => {
     assert.equal(classifyText('Hello world', RTL_RATIO), null);
@@ -50,6 +50,11 @@ test('baseline plaintext rule uses :where() so [data-rtlens-dir] always wins', (
     assert.match(RTL_CSS, /:where\(:is\([^)]+\):not\(\.monaco-editor \*\)\)\s*\{\s*unicode-bidi:\s*plaintext\s*!important;/);
 });
 
+test('RTL_CSS scales font sizes proportionally using each element base size', () => {
+    assert.match(RTL_CSS, /calc\(var\(--rtlens-base-fs\)\s*\*\s*var\(--rtlens-ag-font-scale,\s*1\)\)/);
+    assert.match(getClientScript(), /!el\.closest\(SIDEBAR\)/);
+});
+
 test('RTL_CSS covers inputs and prompt editors with Persian font stack', () => {
     assert.match(RTL_CSS, /contenteditable/);
     assert.match(RTL_CSS, /data-lexical-editor/);
@@ -57,4 +62,23 @@ test('RTL_CSS covers inputs and prompt editors with Persian font stack', () => {
     for (const match of RTL_CSS.matchAll(/font-family:\s*([^;]+);/g)) {
         assert.match(match[1], /^"Vazirmatn"/);
     }
+});
+
+test('defaultPortFile resolves platform-specific Antigravity DevToolsActivePort paths', () => {
+    assert.equal(
+        defaultPortFile('win32', { APPDATA: 'C:\\Users\\dev\\AppData\\Roaming' }),
+        'C:\\Users\\dev\\AppData\\Roaming\\Antigravity\\DevToolsActivePort'
+    );
+    assert.equal(
+        defaultPortFile('darwin', { HOME: '/Users/dev' }),
+        '/Users/dev/Library/Application Support/Antigravity/DevToolsActivePort'
+    );
+    assert.equal(
+        defaultPortFile('linux', { HOME: '/home/dev' }),
+        '/home/dev/.config/Antigravity/DevToolsActivePort'
+    );
+    assert.equal(
+        defaultPortFile('win32', { RTLENS_DEVTOOLS_PORT_FILE: 'D:\\custom\\port' }),
+        'D:\\custom\\port'
+    );
 });

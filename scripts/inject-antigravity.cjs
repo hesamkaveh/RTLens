@@ -16,10 +16,19 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const PORT_FILE = process.env.RTLENS_DEVTOOLS_PORT_FILE || path.join(
-    process.env.HOME || '',
-    'Library/Application Support/Antigravity/DevToolsActivePort'
-);
+function defaultPortFile(platform = process.platform, env = process.env) {
+    if (env.RTLENS_DEVTOOLS_PORT_FILE) return env.RTLENS_DEVTOOLS_PORT_FILE;
+    if (platform === 'win32') {
+        return path.win32.join(env.APPDATA || '', 'Antigravity', 'DevToolsActivePort');
+    }
+    if (platform === 'darwin') {
+        return path.posix.join(env.HOME || '', 'Library/Application Support/Antigravity/DevToolsActivePort');
+    }
+    const configHome = env.XDG_CONFIG_HOME || path.posix.join(env.HOME || '', '.config');
+    return path.posix.join(configHome, 'Antigravity/DevToolsActivePort');
+}
+
+const PORT_FILE = defaultPortFile();
 const CDP_TIMEOUT_MS = 5000;
 const POLL_MS = 2000;
 
@@ -186,6 +195,10 @@ function launchctl(...args) {
 }
 
 function uninstall({ quiet = false } = {}) {
+    if (process.platform !== 'darwin') {
+        if (!quiet) console.error('[RTLens] --uninstall is only supported on macOS.');
+        return;
+    }
     launchctl('bootout', `gui/${process.getuid()}/${AGENT_LABEL}`);
     const existed = fs.existsSync(AGENT_PLIST);
     if (existed) fs.rmSync(AGENT_PLIST);
@@ -195,6 +208,10 @@ function uninstall({ quiet = false } = {}) {
 // The plist pins today's node binary and this checkout's path: reinstall after
 // moving the repo or switching Node versions.
 function install() {
+    if (process.platform !== 'darwin') {
+        console.error('[RTLens] --install uses macOS launchd. On Windows, use the RTLens app setting or run --watch in a background task.');
+        process.exit(1);
+    }
     const xml = (v) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -250,4 +267,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { inject, watch, getClientScript };
+module.exports = { inject, watch, getClientScript, defaultPortFile };

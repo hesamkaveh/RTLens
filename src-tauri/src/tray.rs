@@ -27,13 +27,18 @@ pub fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     )?;
 
     // Embedded rather than read from disk so the tray works from any working directory.
-    // The @2x asset is supplied so it stays crisp on Retina; macOS scales it to 22pt.
-    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray@2x.png"))?;
+    // macOS uses a monochrome template icon (recoloured for light/dark menu bars); Windows
+    // and Linux ignore `icon_as_template`, so use the full-colour icon there so it stays
+    // visible on dark taskbars.
+    #[cfg(target_os = "macos")]
+    let (icon, is_template) =
+        (tauri::image::Image::from_bytes(include_bytes!("../icons/tray@2x.png"))?, true);
+    #[cfg(not(target_os = "macos"))]
+    let (icon, is_template) = (tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?, false);
 
     TrayIconBuilder::with_id("main")
         .icon(icon)
-        // A template icon is recoloured by macOS to match a light or dark menu bar.
-        .icon_as_template(true)
+        .icon_as_template(is_template)
         .tooltip("RTLens")
         .menu(&menu)
         .show_menu_on_left_click(true)

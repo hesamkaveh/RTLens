@@ -47,6 +47,40 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
+#[cfg(target_os = "windows")]
+fn find_windows_antigravity_exe() -> Option<PathBuf> {
+    let candidates = [
+        std::env::var_os("LOCALAPPDATA")
+            .map(|d| PathBuf::from(d).join(r"Programs\Antigravity\Antigravity.exe")),
+        std::env::var_os("ProgramFiles").map(|d| PathBuf::from(d).join(r"Antigravity\Antigravity.exe")),
+        std::env::var_os("ProgramFiles(x86)").map(|d| PathBuf::from(d).join(r"Antigravity\Antigravity.exe")),
+        std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Antigravity\Antigravity.exe")),
+    ];
+    candidates.into_iter().flatten().find(|p| p.is_file())
+}
+
+/// Shell command users can copy to launch Antigravity with remote debugging on this OS.
+pub fn launch_command() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        format!("open -a Antigravity --args --remote-debugging-port={DEFAULT_DEBUG_PORT}")
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(exe) = find_windows_antigravity_exe() {
+            format!("\"{}\" --remote-debugging-port={DEFAULT_DEBUG_PORT}", exe.display())
+        } else {
+            format!(
+                "\"%LOCALAPPDATA%\\Programs\\Antigravity\\Antigravity.exe\" --remote-debugging-port={DEFAULT_DEBUG_PORT}"
+            )
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        format!("antigravity --remote-debugging-port={DEFAULT_DEBUG_PORT}")
+    }
+}
+
 /// Launch (or gracefully relaunch) Antigravity with remote debugging enabled.
 pub fn launch_with_debugging() -> Result<(), String> {
     let port_arg = format!("--remote-debugging-port={DEFAULT_DEBUG_PORT}");
@@ -81,7 +115,51 @@ pub fn launch_with_debugging() -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        use std::time::Instant;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let is_running = || {
+            Command::new("tasklist")
+                .args(["/FI", "IMAGENAME eq Antigravity.exe", "/NH"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()
+                .is_some_and(|out| {
+                    String::from_utf8_lossy(&out.stdout).to_ascii_lowercase().contains("antigravity.exe")
+                })
+        };
+
+        // If Antigravity is already running without a debug port, launching it again just
+        // focuses the existing window and ignores `--remote-debugging-port`. Ask it to close
+        // gracefully first (without `/F`).
+        if is_running() && list_pages(default_port_file().as_deref()).is_err() {
+            let _ = Command::new("taskkill")
+                .args(["/IM", "Antigravity.exe"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if !is_running() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+
+        let exe = find_windows_antigravity_exe().unwrap_or_else(|| PathBuf::from("Antigravity.exe"));
+        Command::new(&exe).arg(&port_arg).spawn().map(|_| ()).map_err(|e| {
+            format!(
+                "Could not launch Antigravity ({}): {e}. Make sure Antigravity is installed.",
+                exe.display()
+            )
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         std::process::Command::new("antigravity")
             .arg(&port_arg)
@@ -99,20 +177,20 @@ const SESSION_TICK: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Typography {
-    pub font_size: u32,
+    pub font_scale: u32,
     pub line_height: f32,
 }
 
 impl Default for Typography {
     fn default() -> Self {
-        Self { font_size: 0, line_height: 1.75 }
+        Self { font_scale: 100, line_height: 1.75 }
     }
 }
 
 fn configure_script(t: Typography) -> String {
     format!(
-        "window.__rtlens && window.__rtlens.configure({{ fontSize: {}, lineHeight: {} }});",
-        t.font_size, t.line_height
+        "window.__rtlens && window.__rtlens.configure({{ fontScale: {}, lineHeight: {} }});",
+        t.font_scale, t.line_height
     )
 }
 
