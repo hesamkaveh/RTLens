@@ -59,9 +59,15 @@ jobs:
           keychain_path="$RUNNER_TEMP/rtlens-signing.keychain-db"
 
           printf '%s' "$APPLE_CERTIFICATE" | base64 --decode > "$certificate_path"
+          # OpenSSL 3 requires -legacy for older PKCS#12 ciphers; macOS LibreSSL
+          # supports them natively and rejects the -legacy flag.
+          openssl_legacy=()
+          if [[ "$(openssl pkcs12 -help 2>&1 || true)" == *"-legacy"* ]]; then
+            openssl_legacy=(-legacy)
+          fi
           openssl pkcs12 \
             -in "$certificate_path" \
-            -legacy \
+            ${openssl_legacy[@]+"${openssl_legacy[@]}"} \
             -clcerts \
             -nokeys \
             -passin env:APPLE_CERTIFICATE_PASSWORD \
