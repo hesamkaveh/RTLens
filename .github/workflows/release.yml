@@ -10,7 +10,7 @@ on:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     permissions:
       contents: write
     steps:
@@ -18,8 +18,8 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          # A universal binary needs both slices; the runner is arm64, so the
-          # Intel target has to be installed explicitly.
+          # A universal binary needs both slices; the runner is Intel (x86_64),
+          # so the Apple Silicon target has to be installed explicitly.
           targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - uses: pnpm/action-setup@v6

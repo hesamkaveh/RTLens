@@ -9,7 +9,7 @@ jobs:
   # The full gate contributors run locally (`pnpm check`), on the platform the
   # app is developed on: tsc, workspace-wide clippy, rustfmt, engine tests.
   check:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
 
