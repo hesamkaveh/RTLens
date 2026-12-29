@@ -11,10 +11,12 @@ use capture::{Capturer, DEFAULT_BUDGET};
 use config::Settings;
 use rtlens_core::{Doc, Options};
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, Runtime, WindowEvent};
 use tauri_plugin_global_shortcut::ShortcutState;
+use tauri_plugin_notification::NotificationExt;
 
 /// Shown if the frontend never reports its measured height, so a rendering bug cannot
 /// leave the user with a hotkey that silently does nothing.
@@ -27,6 +29,9 @@ pub struct RtState {
     last_raw: Mutex<String>,
     last_doc: Mutex<Option<Doc>>,
     capturer: Box<dyn Capturer>,
+    /// Whether we already informed the user in this session that closing Settings keeps
+    /// RTLens running in the background.
+    notified_background: AtomicBool,
 }
 
 #[derive(Clone, Serialize)]
@@ -125,6 +130,56 @@ pub fn trigger<R: Runtime>(app: &AppHandle<R>) {
             }
         });
     });
+}
+
+fn should_open_settings_on_launch(args: &[String]) -> bool {
+    !args.iter().any(|arg| arg == "--autostart")
+}
+
+#[cfg(target_os = "windows")]
+fn ensure_windows_aumid(identifier: &str) {
+    use std::ptr;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, REG_SZ,
+    };
+
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let subkey = wide(&format!("Software\\Classes\\AppUserModelId\\{identifier}"));
+    let name = wide("DisplayName");
+    let value = wide("RTLens");
+    let mut hkey: HKEY = ptr::null_mut();
+
+    unsafe {
+        if RegCreateKeyW(HKEY_CURRENT_USER, subkey.as_ptr(), &mut hkey) == 0 {
+            let _ = RegSetValueExW(
+                hkey,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                value.as_ptr() as *const u8,
+                (value.len() * std::mem::size_of::<u16>()) as u32,
+            );
+            let _ = RegCloseKey(hkey);
+        }
+    }
+}
+
+fn notify_running_in_background<R: Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<RtState>();
+    if state.notified_background.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    ensure_windows_aumid(&app.config().identifier);
+    let shortcut = state.settings.lock().expect("settings lock").shortcut.clone();
+    let tray_location = if cfg!(target_os = "macos") { "menu bar" } else { "system tray" };
+    let body = format!(
+        "RTLens is still running in the {tray_location}. Press {shortcut} anytime, or click the tray icon to reopen Settings or quit."
+    );
+    if let Err(error) = app.notification().builder().title("RTLens minimized to background").body(body).show()
+    {
+        tracing::warn!("could not show background notification: {error}");
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -310,10 +365,14 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_store::Builder::new().build())
-        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--autostart"]),
+        ))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -359,6 +418,7 @@ pub fn run() {
                 last_doc: Mutex::new(None),
                 capturer: capture::platform(),
                 settings: Mutex::new(settings.clone()),
+                notified_background: AtomicBool::new(false),
             });
 
             match hotkey::rebind(&handle, None, &settings.shortcut) {
@@ -406,15 +466,30 @@ pub fn run() {
             }
 
             tray::build(&handle)?;
+
+            let args: Vec<String> = std::env::args().collect();
+            if should_open_settings_on_launch(&args) {
+                if let Err(error) = window::open_settings(&handle) {
+                    tracing::error!("could not open settings on launch: {error}");
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the HUD should put it away, not tear down the app: the window is
-            // built once and reused for every capture.
+            // Closing the HUD or Settings hides it instead of tearing down the app, so
+            // RTLens keeps listening for the global hotkey in the background.
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == window::HUD {
-                    api.prevent_close();
-                    let _ = window.hide();
+                match window.label() {
+                    window::HUD => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    window::SETTINGS => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        notify_running_in_background(window.app_handle());
+                    }
+                    _ => {}
                 }
             }
         })
@@ -440,6 +515,12 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_opens_settings_unless_autostarted() {
+        assert!(should_open_settings_on_launch(&["rtlens".to_string()]));
+        assert!(!should_open_settings_on_launch(&["rtlens".to_string(), "--autostart".to_string()]));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
