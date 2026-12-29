@@ -3429,7 +3429,7 @@ dependencies = [
 
 [[package]]
 name = "rtlens"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "arboard",
  "core-graphics",
@@ -3459,7 +3459,7 @@ dependencies = [
 
 [[package]]
 name = "rtlens-core"
-version = "0.1.21"
+version = "0.1.22"
 dependencies = [
  "insta",
  "once_cell",
