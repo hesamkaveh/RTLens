@@ -173,7 +173,12 @@ fn save_settings<R: Runtime>(app: AppHandle<R>, settings: Settings) -> Result<Se
     }
 
     config::save(&app, &settings)?;
-    app.state::<antigravity::Antigravity>().set_enabled(settings.antigravity_rtl);
+    let ag = app.state::<antigravity::Antigravity>();
+    ag.set_enabled(settings.antigravity_rtl);
+    ag.set_typography(antigravity::Typography {
+        font_size: settings.antigravity_font_size,
+        line_height: settings.antigravity_line_height,
+    });
     *app.state::<RtState>().settings.lock().expect("settings lock") = settings.clone();
     broadcast_settings(&app, &settings);
     Ok(settings)
@@ -221,6 +226,13 @@ fn set_dismiss_on_blur<R: Runtime>(app: AppHandle<R>, dismiss_on_blur: bool) -> 
 #[tauri::command]
 fn antigravity_status<R: Runtime>(app: AppHandle<R>) -> antigravity::Status {
     app.state::<antigravity::Antigravity>().status()
+}
+
+#[tauri::command]
+async fn launch_antigravity() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(antigravity::launch_with_debugging)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -301,6 +313,7 @@ pub fn run() {
             set_engine,
             set_dismiss_on_blur,
             antigravity_status,
+            launch_antigravity,
             accessibility_status,
             request_accessibility_permission,
             open_accessibility_settings,
@@ -314,7 +327,13 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             let settings = config::load(&handle);
-            app.manage(antigravity::Antigravity::start(settings.antigravity_rtl));
+            app.manage(antigravity::Antigravity::start(
+                settings.antigravity_rtl,
+                antigravity::Typography {
+                    font_size: settings.antigravity_font_size,
+                    line_height: settings.antigravity_line_height,
+                },
+            ));
             app.manage(RtState {
                 last_raw: Mutex::new(String::new()),
                 last_doc: Mutex::new(None),

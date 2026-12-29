@@ -24,9 +24,14 @@ const CDP_TIMEOUT_MS = 5000;
 const POLL_MS = 2000;
 
 const CLIENT_FILE = path.join(__dirname, '../integrations/antigravity/client.cjs');
+const FONT_FILE = path.join(__dirname, '../src/assets/fonts/Vazirmatn.woff2');
+const FONT_PLACEHOLDER = '__RTLENS_VAZIRMATN_DATA_URI__';
 
 function getClientScript() {
-    return fs.readFileSync(CLIENT_FILE, 'utf8');
+    const script = fs.readFileSync(CLIENT_FILE, 'utf8');
+    if (!fs.existsSync(FONT_FILE)) return script;
+    const dataUri = `data:font/woff2;base64,${fs.readFileSync(FONT_FILE).toString('base64')}`;
+    return script.replace(FONT_PLACEHOLDER, dataUri);
 }
 
 // ---- CDP plumbing ----------------------------------------------------------

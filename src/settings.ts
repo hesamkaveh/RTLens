@@ -18,6 +18,8 @@ type Settings = {
   clipboardFallback: boolean;
   fontSize: number;
   antigravityRtl: boolean;
+  antigravityFontSize: number;
+  antigravityLineHeight: number;
 };
 
 type AntigravityStatus = {
@@ -32,6 +34,12 @@ const shortcutButton = el<HTMLButtonElement>("shortcut");
 const status = el("status");
 const axStatus = el("ax-status");
 const antigravityStatus = el("antigravity-status");
+const antigravityTypography = el("antigravity-typography");
+const antigravityActions = el("antigravity-actions");
+const antigravityLaunchBtn = el<HTMLButtonElement>("antigravity-launch");
+const antigravityCopyCmdBtn = el<HTMLButtonElement>("antigravity-copy-cmd");
+
+const ANTIGRAVITY_LAUNCH_CMD = "open -a Antigravity --args --remote-debugging-port=9222";
 
 let settings: Settings;
 let recording = false;
@@ -119,7 +127,42 @@ el<HTMLInputElement>("fontSize").addEventListener("change", (event) => {
   if (Number.isFinite(value)) void persist({ ...settings, fontSize: value });
 });
 
+el<HTMLInputElement>("antigravityFontSize").addEventListener("change", (event) => {
+  const value = Math.max(0, Math.min(28, Math.round(Number((event.target as HTMLInputElement).value))));
+  if (Number.isFinite(value)) void persist({ ...settings, antigravityFontSize: value });
+});
+
+el<HTMLInputElement>("antigravityLineHeight").addEventListener("change", (event) => {
+  const raw = Number((event.target as HTMLInputElement).value);
+  const value = Math.round(Math.max(1.1, Math.min(2.8, raw)) * 100) / 100;
+  if (Number.isFinite(value)) void persist({ ...settings, antigravityLineHeight: value });
+});
+
 el("ax-open").addEventListener("click", () => void invoke("open_accessibility_settings"));
+
+antigravityLaunchBtn.addEventListener("click", async () => {
+  antigravityLaunchBtn.disabled = true;
+  antigravityLaunchBtn.textContent = "Launching…";
+  try {
+    await invoke("launch_antigravity");
+    say("Antigravity launched with RTL support");
+    setTimeout(() => void refreshAntigravity(), 1500);
+  } catch (error) {
+    say(String(error), true);
+  } finally {
+    antigravityLaunchBtn.disabled = false;
+    antigravityLaunchBtn.textContent = "Launch Antigravity with RTL";
+  }
+});
+
+antigravityCopyCmdBtn.addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(ANTIGRAVITY_LAUNCH_CMD);
+    say("Launch command copied");
+  } catch (error) {
+    say(String(error), true);
+  }
+});
 
 function render(): void {
   shortcutButton.textContent = settings.shortcut;
@@ -130,6 +173,9 @@ function render(): void {
   el<HTMLInputElement>("clipboardFallback").checked = settings.clipboardFallback;
   el<HTMLInputElement>("fontSize").value = String(settings.fontSize);
   el<HTMLInputElement>("antigravityRtl").checked = settings.antigravityRtl;
+  el<HTMLInputElement>("antigravityFontSize").value = String(settings.antigravityFontSize ?? 0);
+  el<HTMLInputElement>("antigravityLineHeight").value = String(settings.antigravityLineHeight ?? 1.75);
+  antigravityTypography.hidden = !settings.antigravityRtl;
   void refreshAntigravity();
 }
 
@@ -148,6 +194,7 @@ async function refreshAccessibility(): Promise<void> {
 async function refreshAntigravity(): Promise<void> {
   const state = await invoke<AntigravityStatus>("antigravity_status");
   antigravityStatus.hidden = !state.enabled;
+  antigravityActions.hidden = !state.enabled || !state.error;
   if (!state.enabled) return;
   if (state.error) {
     antigravityStatus.textContent = state.error;

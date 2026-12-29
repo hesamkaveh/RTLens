@@ -100,17 +100,40 @@ jobs:
           security list-keychains -d user -s "$keychain_path" $existing_keychains
 
       - name: Build universal app, DMG, and updater bundle
-        run: pnpm tauri build --target universal-apple-darwin
+        shell: bash
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          NOTARIZE_APPLE_ID: ${{ secrets.APPLE_ID }}
+          NOTARIZE_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          NOTARIZE_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # Only enable Apple notarization when all three credentials are configured;
+          # empty env vars would otherwise cause tauri-cli to attempt notarization and fail.
+          if [[ -n "$NOTARIZE_APPLE_ID" && -n "$NOTARIZE_APPLE_PASSWORD" && -n "$NOTARIZE_APPLE_TEAM_ID" ]]; then
+            export APPLE_ID="$NOTARIZE_APPLE_ID"
+            export APPLE_PASSWORD="$NOTARIZE_APPLE_PASSWORD"
+            export APPLE_TEAM_ID="$NOTARIZE_APPLE_TEAM_ID"
+            echo "macOS notarization enabled"
+          else
+            echo "macOS notarization skipped (APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID not set)"
+          fi
+          pnpm tauri build --target universal-apple-darwin
 
-      - name: Verify macOS signature
+      - name: Verify macOS signature and notarization
         shell: bash
+        env:
+          NOTARIZE_APPLE_ID: ${{ secrets.APPLE_ID }}
+          NOTARIZE_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          NOTARIZE_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           codesign --verify --deep --strict --verbose=2 \
             target/universal-apple-darwin/release/bundle/macos/RTLens.app
+          if [[ -n "$NOTARIZE_APPLE_ID" && -n "$NOTARIZE_APPLE_PASSWORD" && -n "$NOTARIZE_APPLE_TEAM_ID" ]]; then
+            spctl --assess --type execute --verbose=2 \
+              target/universal-apple-darwin/release/bundle/macos/RTLens.app
+          fi
 
       - name: Verify release artifacts
         if: startsWith(github.ref, 'refs/tags/')

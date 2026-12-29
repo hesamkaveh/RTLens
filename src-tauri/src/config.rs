@@ -16,7 +16,7 @@ pub fn default_shortcut() -> String {
     "Control+Alt+R".to_string()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub shortcut: String,
@@ -28,6 +28,10 @@ pub struct Settings {
     pub font_size: u32,
     /// Inject RTL support into Antigravity's windows over its DevTools port.
     pub antigravity_rtl: bool,
+    /// Font size (px) for RTL text and prompt editors in Antigravity. 0 keeps Antigravity's default.
+    pub antigravity_font_size: u32,
+    /// Line height for RTL blocks in Antigravity.
+    pub antigravity_line_height: f32,
 }
 
 impl Default for Settings {
@@ -39,6 +43,8 @@ impl Default for Settings {
             clipboard_fallback: true,
             font_size: 14,
             antigravity_rtl: false,
+            antigravity_font_size: 0,
+            antigravity_line_height: 1.75,
         }
     }
 }

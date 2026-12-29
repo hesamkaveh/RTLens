@@ -11,7 +11,12 @@
     // Fraction of strong letters that must be RTL for a block to be laid out RTL.
     // First-strong-character detection gets "RTLens یک ابزار است" wrong; a ratio
     // doesn't, and a single Persian word in an English sentence stays LTR.
-    const RTL_RATIO = 0.4;
+    const RTL_RATIO = 0.35;
+
+    // Technical tokens (ALL_CAPS acronyms like CDN/UDP/SNI, slash/dot/underscore
+    // paths like fragment/ECH, and alphanumeric IDs like Decoy222/AS31549) are
+    // not English prose and shouldn't pull a Persian sentence or table cell LTR.
+    const TECH_TOKEN_RE = /\b(?:[A-Z]{2,}|[A-Za-z]+\d+[A-Za-z0-9]*|[A-Za-z0-9]+(?:[\/._-][A-Za-z0-9]+)+)\b/g;
 
     // Returns 'rtl', 'ltr' (mixed text that should be forced LTR), or null (no RTL
     // letters at all — leave it to the browser). Pure, so it can be unit-tested.
@@ -19,14 +24,30 @@
         if (!text) return null;
         const rtl = (text.match(/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/g) || []).length;
         if (rtl === 0) return null;
-        const ltr = (text.match(/[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF]/g) || []).length;
+        const prose = text.replace(TECH_TOKEN_RE, ' ');
+        const ltr = (prose.match(/[A-Za-z\u00C0-\u024F\u0370-\u03FF\u0400-\u04FF]/g) || []).length;
         return rtl / (rtl + ltr) >= ratio ? 'rtl' : 'ltr';
     }
 
+    // Replaced at injection time with a data: URI for the bundled Vazirmatn.woff2
+    // so Persian text renders in Vazirmatn even when the font is not installed
+    // on the user's system. Falls back to local("Vazirmatn") first when present.
+    const VAZIRMATN_DATA_URI = '__RTLENS_VAZIRMATN_DATA_URI__';
+
+    const FONT_FACE_CSS = VAZIRMATN_DATA_URI.startsWith('data:')
+        ? `@font-face {
+        font-family: "Vazirmatn";
+        src: local("Vazirmatn"), url("${VAZIRMATN_DATA_URI}") format("woff2");
+        font-weight: 100 900;
+        font-display: swap;
+    }\n`
+        : '';
+
     const RTL_CSS = `
     /* Baseline: every text block and editor picks its direction from its own
-       content, per paragraph/line, before any script runs. */
-    :is(p, li, blockquote, h1, h2, h3, h4, h5, h6, td, th, textarea, [contenteditable="true"], [data-quotable="true"]):not(.monaco-editor *) {
+       content, per paragraph/line, before any script runs. Wrapped in :where()
+       so its specificity is (0,0,0) and [data-rtlens-dir="rtl"/"ltr"] always wins. */
+    :where(:is(p, li, blockquote, h1, h2, h3, h4, h5, h6, td, th, textarea, [contenteditable="true"], [data-quotable="true"]):not(.monaco-editor *)) {
         unicode-bidi: plaintext !important;
         text-align: start !important;
     }
@@ -42,6 +63,16 @@
         unicode-bidi: isolate !important;
         text-align: left !important;
     }
+    /* Antigravity often wraps cell/block text in an inner <div dir="auto">; without
+       overriding it, dir="auto" falls back to first-strong detection (LTR for "CDN عادی"). */
+    [data-rtlens-dir="rtl"] [dir="auto"]:not(pre, code, pre *, code *, .monaco-editor *) {
+        direction: rtl !important;
+        unicode-bidi: isolate !important;
+    }
+    [data-rtlens-dir="ltr"] [dir="auto"]:not(pre, code, pre *, code *, .monaco-editor *) {
+        direction: ltr !important;
+        unicode-bidi: isolate !important;
+    }
 
     :is(ul, ol)[data-rtlens-dir="rtl"] {
         padding-right: 1.75rem !important;
@@ -49,19 +80,28 @@
         text-align: right !important;
     }
 
-    :is(p, blockquote, h1, h2, h3, h4, h5, h6)[data-rtlens-dir="rtl"] {
-        line-height: 1.75 !important;
+    :is(p, li, blockquote, td, th, h1, h2, h3, h4, h5, h6)[data-rtlens-dir="rtl"] {
+        line-height: var(--rtlens-ag-line-height, 1.75) !important;
+    }
+
+    :root[data-rtlens-font-size="custom"] :is(p, li, blockquote, td, th, [data-quotable="true"])[data-rtlens-dir="rtl"],
+    :root[data-rtlens-font-size="custom"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="password"]), textarea, [contenteditable="true"], [data-lexical-editor], [data-lexical-editor] *):not(.monaco-editor *) {
+        font-size: var(--rtlens-ag-font-size) !important;
+    }
+
+    table[data-rtlens-dir="rtl"] {
+        direction: rtl !important;
     }
 
     [data-rtlens-dir="rtl"]:not(ul, ol) {
-        font-family: -apple-system, BlinkMacSystemFont, "Vazirmatn", "Shabnam", "Sahel", "SF Arabic", "Geeza Pro", "Segoe UI", Roboto, sans-serif !important;
+        font-family: "Vazirmatn", "Shabnam", "Sahel", -apple-system, BlinkMacSystemFont, "SF Arabic", "Geeza Pro", "Segoe UI", Roboto, sans-serif !important;
     }
 
     /* Text inputs, textareas, and prompt editors (e.g. Lexical in Antigravity)
        always use the Persian font stack so typed Persian characters render in
        Vazirmatn instead of falling back to system Arabic (Arial / SF Arabic). */
     :is(input:not([type="checkbox"]):not([type="radio"]):not([type="password"]), textarea, [contenteditable="true"], [data-lexical-editor], [data-lexical-editor] *):not(.monaco-editor *) {
-        font-family: -apple-system, BlinkMacSystemFont, "Vazirmatn", "Shabnam", "Sahel", "SF Arabic", "Geeza Pro", "Segoe UI", Roboto, sans-serif !important;
+        font-family: "Vazirmatn", "Shabnam", "Sahel", -apple-system, BlinkMacSystemFont, "SF Arabic", "Geeza Pro", "Segoe UI", Roboto, sans-serif !important;
     }
 
     [data-testid="user-input-step"] [data-quotable="true"][data-rtlens-dir="rtl"],
@@ -86,14 +126,14 @@
     `;
 
     if (typeof window === 'undefined') {
-        if (typeof module !== 'undefined') module.exports = { classifyText, RTL_CSS, RTL_RATIO };
+        if (typeof module !== 'undefined') module.exports = { classifyText, FONT_FACE_CSS, RTL_CSS, RTL_RATIO };
         return;
     }
 
     if (window.__rtlens && window.__rtlens.teardown) window.__rtlens.teardown();
 
     const BLOCKS = [
-        'p', 'li', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+        'p', 'li', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'td', 'th',
         '[data-testid="user-input-step"] [data-quotable="true"]',
         '[aria-label="User message"] [data-quotable="true"]',
         '.artifact-card span',
@@ -101,8 +141,9 @@
         '[data-testid="conversation-list-item"] .truncate',
     ].join(', ');
     // Sidebar rows are usually buttons, so they're matched explicitly above and
-    // only generic controls are skipped here.
-    const SKIP = 'pre, code, .monaco-editor, script, style, svg, textarea, [contenteditable="true"], [data-testid="worked-for-collapsible"]';
+    // only generic controls are skipped here. Lexical prompt editors are allowed
+    // so mixed Persian/English prompts get ratio-based RTL as you type.
+    const SKIP = 'pre, code, .monaco-editor, script, style, svg, textarea, [contenteditable="true"]:not([data-lexical-editor]), [data-testid="worked-for-collapsible"]';
     const SIDEBAR = '[data-testid="conversation-row-sidebar"], [data-testid="conversation-list-item"]';
 
     // Text of a block without its code, so identifiers don't skew the ratio.
@@ -129,6 +170,12 @@
         setDir(list, items.length > 0 && rtl * 2 >= items.length ? 'rtl' : null);
     }
 
+    function processTable(table) {
+        const cells = Array.from(table.querySelectorAll('td, th'));
+        const rtl = cells.filter((c) => c.getAttribute('data-rtlens-dir') === 'rtl').length;
+        setDir(table, cells.length > 0 && rtl * 2 >= cells.length ? 'rtl' : null);
+    }
+
     function processBlock(el) {
         if (!el.isConnected || el.closest(SKIP)) return;
         if (el.closest('button, [role="button"]') && !el.closest(SIDEBAR)) return;
@@ -137,6 +184,10 @@
 
         if (el.tagName === 'LI' && el.parentElement && /^(UL|OL)$/.test(el.parentElement.tagName)) {
             processList(el.parentElement);
+        }
+        if (el.tagName === 'TD' || el.tagName === 'TH') {
+            const table = el.closest('table');
+            if (table) processTable(table);
         }
         const card = el.closest('.artifact-card');
         if (card) {
@@ -176,7 +227,7 @@
     function start() {
         style = document.createElement('style');
         style.id = 'rtlens-smart-rtl-style';
-        style.textContent = RTL_CSS;
+        style.textContent = FONT_FACE_CSS + RTL_CSS;
         (document.head || document.documentElement).appendChild(style);
 
         observer = new MutationObserver((mutations) => {
@@ -199,12 +250,34 @@
         start();
     }
 
+    function configure(opts) {
+        if (!opts || typeof opts !== 'object') return;
+        const root = document.documentElement;
+        if (typeof opts.fontSize === 'number' && opts.fontSize > 0) {
+            root.style.setProperty('--rtlens-ag-font-size', `${opts.fontSize}px`);
+            root.setAttribute('data-rtlens-font-size', 'custom');
+        } else {
+            root.style.removeProperty('--rtlens-ag-font-size');
+            root.removeAttribute('data-rtlens-font-size');
+        }
+        if (typeof opts.lineHeight === 'number' && opts.lineHeight > 0) {
+            root.style.setProperty('--rtlens-ag-line-height', String(opts.lineHeight));
+        } else {
+            root.style.removeProperty('--rtlens-ag-line-height');
+        }
+    }
+
     window.__rtlens = {
+        configure,
         teardown() {
             document.removeEventListener('DOMContentLoaded', onReady);
             if (observer) observer.disconnect();
             if (flushTimer) clearTimeout(flushTimer);
             if (style) style.remove();
+            const root = document.documentElement;
+            root.style.removeProperty('--rtlens-ag-font-size');
+            root.style.removeProperty('--rtlens-ag-line-height');
+            root.removeAttribute('data-rtlens-font-size');
             document.querySelectorAll('[data-rtlens-dir], [data-rtlens-card]').forEach((el) => {
                 el.removeAttribute('data-rtlens-dir');
                 el.removeAttribute('data-rtlens-card');

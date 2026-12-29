@@ -14,20 +14,111 @@ use std::collections::HashSet;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tungstenite::{Message, WebSocket};
 
 /// Shared with the dev CLI in `scripts/inject-antigravity.cjs`.
-const CLIENT_SCRIPT: &str = include_str!("../../integrations/antigravity/client.cjs");
+const CLIENT_SCRIPT_TEMPLATE: &str = include_str!("../../integrations/antigravity/client.cjs");
+const VAZIRMATN_WOFF2: &[u8] = include_bytes!("../../src/assets/fonts/Vazirmatn.woff2");
+const FONT_PLACEHOLDER: &str = "__RTLENS_VAZIRMATN_DATA_URI__";
 const TEARDOWN_SCRIPT: &str = "window.__rtlens && window.__rtlens.teardown()";
+const DEFAULT_DEBUG_PORT: u16 = 9222;
+
+static CLIENT_SCRIPT: LazyLock<String> = LazyLock::new(|| {
+    let data_uri = format!("data:font/woff2;base64,{}", base64_encode(VAZIRMATN_WOFF2));
+    CLIENT_SCRIPT_TEMPLATE.replace(FONT_PLACEHOLDER, &data_uri)
+});
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(triple & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// Launch (or gracefully relaunch) Antigravity with remote debugging enabled.
+pub fn launch_with_debugging() -> Result<(), String> {
+    let port_arg = format!("--remote-debugging-port={DEFAULT_DEBUG_PORT}");
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        use std::time::Instant;
+
+        // If Antigravity is already running without a debug port, `open -a` alone will
+        // just focus it and ignore `--args`. Ask it to quit gracefully first.
+        let running = Command::new("pgrep").args(["-x", "Antigravity"]).status().is_ok_and(|s| s.success());
+        if running && list_pages(default_port_file().as_deref()).is_err() {
+            let _ =
+                Command::new("osascript").args(["-e", "tell application \"Antigravity\" to quit"]).status();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                let still_up =
+                    Command::new("pgrep").args(["-x", "Antigravity"]).status().is_ok_and(|s| s.success());
+                if !still_up {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        }
+
+        let status = Command::new("open")
+            .args(["-a", "Antigravity", "--args", &port_arg])
+            .status()
+            .map_err(|e| format!("Could not launch Antigravity: {e}"))?;
+        if !status.success() {
+            return Err("Could not launch Antigravity. Make sure Antigravity.app is installed.".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::process::Command::new("antigravity")
+            .arg(&port_arg)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not launch Antigravity: {e}"))
+    }
+}
 
 /// How often to look for new Antigravity windows. One loopback HTTP request per tick.
 const POLL: Duration = Duration::from_secs(2);
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long an attached connection blocks before re-checking whether it was switched off.
 const SESSION_TICK: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Typography {
+    pub font_size: u32,
+    pub line_height: f32,
+}
+
+impl Default for Typography {
+    fn default() -> Self {
+        Self { font_size: 0, line_height: 1.75 }
+    }
+}
+
+fn configure_script(t: Typography) -> String {
+    format!(
+        "window.__rtlens && window.__rtlens.configure({{ fontSize: {}, lineHeight: {} }});",
+        t.font_size, t.line_height
+    )
+}
+
+fn full_script(t: Typography) -> String {
+    format!("{}\n{}", CLIENT_SCRIPT.as_str(), configure_script(t))
+}
 
 struct Shared {
     enabled: AtomicBool,
@@ -37,6 +128,8 @@ struct Shared {
     /// Windows the script is actually running in.
     attached: AtomicUsize,
     last_error: Mutex<Option<String>>,
+    typography: Mutex<Typography>,
+    typography_version: AtomicU64,
 }
 
 #[derive(Clone, Serialize)]
@@ -52,17 +145,19 @@ pub struct Antigravity {
 }
 
 impl Antigravity {
-    pub fn start(enabled: bool) -> Self {
-        Self::start_with(enabled, default_port_file())
+    pub fn start(enabled: bool, typography: Typography) -> Self {
+        Self::start_with(enabled, default_port_file(), typography)
     }
 
-    fn start_with(enabled: bool, port_file: Option<PathBuf>) -> Self {
+    fn start_with(enabled: bool, port_file: Option<PathBuf>, typography: Typography) -> Self {
         let shared = Arc::new(Shared {
             enabled: AtomicBool::new(enabled),
             port_file,
             claimed: Mutex::default(),
             attached: AtomicUsize::new(0),
             last_error: Mutex::default(),
+            typography: Mutex::new(typography),
+            typography_version: AtomicU64::new(0),
         });
         let poller = shared.clone();
         if let Err(e) = std::thread::Builder::new().name("antigravity".into()).spawn(move || poll(poller)) {
@@ -74,6 +169,15 @@ impl Antigravity {
     /// Turning it off removes the script from every attached window, not just future ones.
     pub fn set_enabled(&self, enabled: bool) {
         self.shared.enabled.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Push updated typography (font size / line height) live to every attached window.
+    pub fn set_typography(&self, typography: Typography) {
+        let mut current = self.shared.typography.lock().expect("typography lock");
+        if *current != typography {
+            *current = typography;
+            self.shared.typography_version.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     pub fn status(&self) -> Status {
@@ -278,8 +382,11 @@ fn attach_and_hold(shared: &Shared, page: &Page) -> Result<(), String> {
     let mut cdp = Cdp::connect(&page.ws_url)?;
     // Without Page.enable the registration is accepted but never runs on reload.
     cdp.call("Page.enable", json!({}))?;
-    let registered = cdp.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": CLIENT_SCRIPT }))?;
-    cdp.call("Runtime.evaluate", json!({ "expression": CLIENT_SCRIPT }))?;
+    let mut applied_version = shared.typography_version.load(Ordering::SeqCst);
+    let initial_typography = *shared.typography.lock().expect("typography lock");
+    let script = full_script(initial_typography);
+    let mut registered = cdp.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": script }))?;
+    cdp.call("Runtime.evaluate", json!({ "expression": script }))?;
     let _attached = AttachedGuard::new(&shared.attached);
     tracing::info!("RTL support attached to Antigravity window \"{}\"", page.title);
 
@@ -287,6 +394,22 @@ fn attach_and_hold(shared: &Shared, page: &Page) -> Result<(), String> {
     // switched off. A read timeout here is just the tick, not a failure.
     cdp.ws.get_mut().set_read_timeout(Some(SESSION_TICK)).map_err(|e| e.to_string())?;
     while shared.enabled.load(Ordering::SeqCst) {
+        let current_version = shared.typography_version.load(Ordering::SeqCst);
+        if current_version != applied_version {
+            applied_version = current_version;
+            let typography = *shared.typography.lock().expect("typography lock");
+            cdp.ws.get_mut().set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
+            cdp.call("Runtime.evaluate", json!({ "expression": configure_script(typography) }))?;
+            if let Some(identifier) = registered["identifier"].as_str() {
+                let _ =
+                    cdp.call("Page.removeScriptToEvaluateOnNewDocument", json!({ "identifier": identifier }));
+            }
+            registered = cdp.call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({ "source": full_script(typography) }),
+            )?;
+            cdp.ws.get_mut().set_read_timeout(Some(SESSION_TICK)).map_err(|e| e.to_string())?;
+        }
         match cdp.ws.read() {
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))
@@ -373,6 +496,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn base64_encodes_rfc4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn client_script_embeds_vazirmatn_font() {
+        assert!(CLIENT_SCRIPT.contains("data:font/woff2;base64,"));
+        assert!(!CLIENT_SCRIPT.contains(FONT_PLACEHOLDER));
+    }
+
     const INSTALLED: &str =
         "typeof window.__rtlens === 'object' && !!document.getElementById('rtlens-smart-rtl-style')";
     const MARKED: &str = "String(document.querySelector('p').getAttribute('data-rtlens-dir'))";
@@ -390,7 +528,7 @@ mod tests {
         let url = format!("file://{}", page.display());
 
         let mut browser = Browser::launch(&chrome, &profile, &url);
-        let watcher = Antigravity::start_with(true, Some(browser.port_file()));
+        let watcher = Antigravity::start_with(true, Some(browser.port_file()), Typography::default());
         wait_for("attach", || watcher.status().attached == 1);
         wait_for("script", || browser.eval(INSTALLED) == true);
         assert_eq!(browser.eval(MARKED), "rtl");

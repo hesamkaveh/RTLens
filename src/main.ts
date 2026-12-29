@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { renderDoc, type Doc } from "./render";
+import { CaptureHistory, MAX_HISTORY } from "./history";
 import "./styles/hud.css";
 
 type Settings = {
@@ -31,6 +32,34 @@ const pinBtn = el<HTMLButtonElement>("pin-btn");
 const hudHeader = el("hud-header");
 const copyBtn = el<HTMLButtonElement>("copy-btn");
 const copyLabel = el<HTMLSpanElement>("copy-label");
+const historyDivider = el("history-divider");
+const historyNav = el("history-nav");
+const historyPrevBtn = el<HTMLButtonElement>("history-prev");
+const historyNextBtn = el<HTMLButtonElement>("history-next");
+const historyCounter = el<HTMLSpanElement>("history-counter");
+
+const captureHistory = new CaptureHistory<DocPayload>(MAX_HISTORY, (payload) =>
+  JSON.stringify(payload.doc.lines)
+);
+
+function updateHistoryControls(): void {
+  const show = captureHistory.length > 1;
+  historyDivider.hidden = !show;
+  historyNav.hidden = !show;
+  if (!show) return;
+  historyCounter.textContent = captureHistory.position();
+  historyPrevBtn.disabled = !captureHistory.canPrev();
+  historyNextBtn.disabled = !captureHistory.canNext();
+}
+
+function navigateHistory(direction: "prev" | "next"): void {
+  const entry = direction === "prev" ? captureHistory.prev() : captureHistory.next();
+  if (!entry) return;
+  showDocument(entry, false);
+}
+
+historyPrevBtn.addEventListener("click", () => navigateHistory("prev"));
+historyNextBtn.addEventListener("click", () => navigateHistory("next"));
 
 let copyTimeout: number | undefined;
 
@@ -128,7 +157,7 @@ function remeasureWhenFontsLoad(previous: number): void {
     .catch(() => undefined);
 }
 
-function showDocument(payload: DocPayload): void {
+function showDocument(payload: DocPayload, recordHistory = true): void {
   shell.style.setProperty("--rtl-size", `${payload.settings.fontSize}px`);
   if (typeof payload.settings.dismissOnBlur === "boolean") {
     updatePinState(!payload.settings.dismissOnBlur);
@@ -156,10 +185,12 @@ function showDocument(payload: DocPayload): void {
     emptyTitle.textContent = "No selection detected";
     emptyHint.textContent = "Select some text, then press the RTLens shortcut.";
   } else {
+    if (recordHistory) captureHistory.push(payload);
     empty.hidden = true;
     emptyAction.hidden = true;
     hudHeader.hidden = false;
     renderDoc(docEl, payload.doc);
+    updateHistoryControls();
   }
 
   void present();
@@ -175,6 +206,19 @@ document.addEventListener("keydown", (event) => {
       event.preventDefault();
       void copyDocumentText();
     }
+  } else if (
+    !empty.hidden
+      ? false
+      : (event.key === "ArrowLeft" || event.key === "ArrowRight") &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.shiftKey
+  ) {
+    const selection = window.getSelection();
+    if (!event.altKey && selection && !selection.isCollapsed) return;
+    if (captureHistory.length <= 1) return;
+    event.preventDefault();
+    navigateHistory(event.key === "ArrowLeft" ? "prev" : "next");
   }
 });
 

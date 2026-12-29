@@ -68,6 +68,32 @@
             </svg>
             <span id="copy-label">Copy</span>
           </button>
+          <span class="actions-divider" id="history-divider" aria-hidden="true" hidden></span>
+          <div id="history-nav" data-tauri-drag-region="false" hidden>
+            <button
+              id="history-prev"
+              type="button"
+              data-tauri-drag-region="false"
+              aria-label="Previous capture"
+              title="Previous capture (← or ⌥←)"
+            >
+              <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 18 9 12 15 6"></polyline>
+              </svg>
+            </button>
+            <span id="history-counter" aria-live="polite">1/1</span>
+            <button
+              id="history-next"
+              type="button"
+              data-tauri-drag-region="false"
+              aria-label="Next capture"
+              title="Next capture (→ or ⌥→)"
+            >
+              <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="9 18 15 12 9 6"></polyline>
+              </svg>
+            </button>
+          </div>
         </div>
 
         <div
