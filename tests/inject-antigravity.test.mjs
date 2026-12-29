@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { classifyText, RTL_CSS, RTL_RATIO } = require('../integrations/antigravity/client.cjs');
+const { classifyText, computeScrollAdjustment, RTL_CSS, RTL_RATIO } = require('../integrations/antigravity/client.cjs');
 const { getClientScript, defaultPortFile } = require('../scripts/inject-antigravity.cjs');
 
 test('text without RTL letters is left to the browser', () => {
@@ -81,4 +81,27 @@ test('defaultPortFile resolves platform-specific Antigravity DevToolsActivePort 
         defaultPortFile('win32', { RTLENS_DEVTOOLS_PORT_FILE: 'D:\\custom\\port' }),
         'D:\\custom\\port'
     );
+});
+
+test('computeScrollAdjustment keeps bottom-pinned chat pinned when Persian line-height grows', () => {
+    const next = computeScrollAdjustment(
+        { mode: 'bottom', scrollHeight: 2000, distFromBottom: 0 },
+        { scrollTop: 1400, scrollHeight: 2350, clientHeight: 600 }
+    );
+    assert.equal(next, 1750);
+    assert.equal(
+        computeScrollAdjustment(
+            { mode: 'bottom', scrollHeight: 2000, distFromBottom: 0 },
+            { scrollTop: 1400, scrollHeight: 2000, clientHeight: 600 }
+        ),
+        null
+    );
+});
+
+test('computeScrollAdjustment compensates anchor shift when scrolled mid-session', () => {
+    const next = computeScrollAdjustment(
+        { mode: 'anchor', scrollHeight: 2000, anchorTop: 120 },
+        { scrollTop: 500, scrollHeight: 2240, clientHeight: 600, anchorTop: 210 }
+    );
+    assert.equal(next, 590);
 });

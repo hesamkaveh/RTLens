@@ -124,8 +124,25 @@
     }
     `;
 
+    // Pure scroll-compensation helper so it can be unit-tested in Node.
+    // Returns the new scrollTop, or null if no adjustment is needed.
+    function computeScrollAdjustment(snap, after) {
+        if (snap.mode === 'bottom') {
+            if (after.scrollHeight === snap.scrollHeight) return null;
+            const target = Math.max(0, after.scrollHeight - after.clientHeight - snap.distFromBottom);
+            return Math.abs(target - after.scrollTop) >= 1 ? target : null;
+        }
+        if (snap.mode === 'anchor' && typeof after.anchorTop === 'number') {
+            const delta = after.anchorTop - snap.anchorTop;
+            return Math.abs(delta) >= 1 ? Math.max(0, after.scrollTop + delta) : null;
+        }
+        return null;
+    }
+
     if (typeof window === 'undefined') {
-        if (typeof module !== 'undefined') module.exports = { classifyText, FONT_FACE_CSS, RTL_CSS, RTL_RATIO };
+        if (typeof module !== 'undefined') {
+            module.exports = { classifyText, computeScrollAdjustment, FONT_FACE_CSS, RTL_CSS, RTL_RATIO };
+        }
         return;
     }
 
@@ -175,10 +192,10 @@
         setDir(table, cells.length > 0 && rtl * 2 >= cells.length ? 'rtl' : null);
     }
 
-    function captureBaseFontSize(el) {
+    function captureBaseFontSize(el, precomputedFs) {
         if (el.hasAttribute('data-rtlens-base-fs')) return;
         if (el.parentElement && el.parentElement.closest('[data-rtlens-base-fs]')) return;
-        const fs = getComputedStyle(el).fontSize;
+        const fs = precomputedFs !== undefined ? precomputedFs : getComputedStyle(el).fontSize;
         if (fs) {
             el.style.setProperty('--rtlens-base-fs', fs);
             el.setAttribute('data-rtlens-base-fs', '');
@@ -191,30 +208,123 @@
         el.removeAttribute('data-rtlens-base-fs');
     }
 
-    function processBlock(el) {
-        if (!el.isConnected || el.closest(SKIP)) return;
-        if (el.closest('button, [role="button"]') && !el.closest(SIDEBAR)) return;
+    function findScroller(el) {
+        let cur = el.parentElement;
+        while (cur && cur !== document.documentElement) {
+            if (cur.scrollHeight > cur.clientHeight + 1) {
+                const oy = getComputedStyle(cur).overflowY;
+                if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return cur;
+            }
+            cur = cur.parentElement;
+        }
+        return null;
+    }
 
-        const dir = classifyText(proseText(el), RTL_RATIO);
-        setDir(el, dir);
-        if (dir === 'rtl' && !/^(UL|OL|TABLE)$/.test(el.tagName) && !el.closest(SIDEBAR)) {
-            captureBaseFontSize(el);
-        } else {
-            clearBaseFontSize(el);
+    function snapshotScrollers(elements) {
+        const scrollers = new Set();
+        for (const el of elements) {
+            if (!el.isConnected) continue;
+            const scroller = findScroller(el);
+            if (scroller) scrollers.add(scroller);
         }
+        const snaps = [];
+        for (const scroller of scrollers) {
+            const scrollTop = scroller.scrollTop;
+            const scrollHeight = scroller.scrollHeight;
+            const clientHeight = scroller.clientHeight;
+            const distFromBottom = scrollHeight - scrollTop - clientHeight;
+            if (scrollTop > 0 && distFromBottom <= 40) {
+                snaps.push({ scroller, mode: 'bottom', scrollHeight, distFromBottom });
+            } else if (scrollTop > 0) {
+                const sRect = scroller.getBoundingClientRect();
+                let anchor = null;
+                let anchorTop = null;
+                for (const el of elements) {
+                    if (!el.isConnected || !scroller.contains(el)) continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.height > 0 && r.bottom > sRect.top && r.top < sRect.bottom) {
+                        anchor = el;
+                        anchorTop = r.top;
+                        break;
+                    }
+                }
+                if (anchor) {
+                    snaps.push({ scroller, mode: 'anchor', scrollHeight, anchor, anchorTop });
+                }
+            }
+        }
+        return snaps;
+    }
 
-        if (el.tagName === 'LI' && el.parentElement && /^(UL|OL)$/.test(el.parentElement.tagName)) {
-            processList(el.parentElement);
+    function restoreScrollers(snaps) {
+        for (const snap of snaps) {
+            const { scroller } = snap;
+            if (!scroller.isConnected) continue;
+            const after = {
+                scrollTop: scroller.scrollTop,
+                scrollHeight: scroller.scrollHeight,
+                clientHeight: scroller.clientHeight,
+                anchorTop:
+                    snap.mode === 'anchor' && snap.anchor && snap.anchor.isConnected
+                        ? snap.anchor.getBoundingClientRect().top
+                        : undefined,
+            };
+            const nextTop = computeScrollAdjustment(snap, after);
+            if (nextTop !== null) scroller.scrollTop = nextTop;
         }
-        if (el.tagName === 'TD' || el.tagName === 'TH') {
-            const table = el.closest('table');
-            if (table) processTable(table);
+    }
+
+    function processBatch(elements) {
+        // Phase 1 (reads): snapshot scroll positions, classify text, and read base font
+        // sizes BEFORE any DOM mutation so we avoid interleaved layout thrashing.
+        const active = [];
+        for (const el of elements) {
+            if (!el.isConnected || el.closest(SKIP)) continue;
+            if (el.closest('button, [role="button"]') && !el.closest(SIDEBAR)) continue;
+            const dir = classifyText(proseText(el), RTL_RATIO);
+            const needsBaseFs =
+                dir === 'rtl' &&
+                !/^(UL|OL|TABLE)$/.test(el.tagName) &&
+                !el.closest(SIDEBAR) &&
+                !el.hasAttribute('data-rtlens-base-fs') &&
+                !(el.parentElement && el.parentElement.closest('[data-rtlens-base-fs]'));
+            const baseFs = needsBaseFs ? getComputedStyle(el).fontSize : undefined;
+            active.push({ el, dir, needsBaseFs, baseFs });
         }
-        const card = el.closest('.artifact-card');
-        if (card) {
+        if (active.length === 0) return;
+
+        const scrollSnaps = snapshotScrollers(active.map((item) => item.el));
+
+        // Phase 2 (writes): apply direction attributes, base font sizes, lists, tables, cards.
+        const lists = new Set();
+        const tables = new Set();
+        const cards = new Set();
+        for (const { el, dir, needsBaseFs, baseFs } of active) {
+            setDir(el, dir);
+            if (dir === 'rtl' && !/^(UL|OL|TABLE)$/.test(el.tagName) && !el.closest(SIDEBAR)) {
+                if (needsBaseFs) captureBaseFontSize(el, baseFs);
+            } else {
+                clearBaseFontSize(el);
+            }
+            if (el.tagName === 'LI' && el.parentElement && /^(UL|OL)$/.test(el.parentElement.tagName)) {
+                lists.add(el.parentElement);
+            }
+            if (el.tagName === 'TD' || el.tagName === 'TH') {
+                const table = el.closest('table');
+                if (table) tables.add(table);
+            }
+            const card = el.closest('.artifact-card');
+            if (card) cards.add(card);
+        }
+        lists.forEach(processList);
+        tables.forEach(processTable);
+        for (const card of cards) {
             if (card.querySelector('[data-rtlens-dir="rtl"]')) card.setAttribute('data-rtlens-card', 'true');
             else card.removeAttribute('data-rtlens-card');
         }
+
+        // Phase 3: keep scroll containers anchored if Persian typography/line-height changed height.
+        if (scrollSnaps.length > 0) restoreScrollers(scrollSnaps);
     }
 
     let dirty = new Set();
@@ -232,10 +342,14 @@
     }
 
     function flush() {
-        flushTimer = null;
+        if (flushTimer) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+        }
+        if (dirty.size === 0) return;
         const batch = dirty;
         dirty = new Set();
-        batch.forEach(processBlock);
+        processBatch(batch);
     }
 
     function schedule() {
@@ -252,13 +366,22 @@
         (document.head || document.documentElement).appendChild(style);
 
         observer = new MutationObserver((mutations) => {
+            let hasAddedBlocks = false;
             for (const m of mutations) {
                 // The target only needs its own enclosing block re-checked; only
                 // newly added nodes are searched for blocks inside them.
                 markClosest(m.target);
-                if (m.type === 'childList') m.addedNodes.forEach(markSubtree);
+                if (m.type === 'childList' && m.addedNodes.length > 0) {
+                    const before = dirty.size;
+                    m.addedNodes.forEach(markSubtree);
+                    if (dirty.size > before) hasAddedBlocks = true;
+                }
             }
-            schedule();
+            // Flush newly mounted blocks (e.g. session switches) immediately in the
+            // microtask before paint so Antigravity's scroll-to-bottom sees final heights
+            // instead of jumping 50ms later. Streaming text edits stay debounced.
+            if (hasAddedBlocks) flush();
+            else schedule();
         });
         observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
 
